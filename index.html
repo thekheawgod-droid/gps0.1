@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>WheelMate Dashboard - Monitoring</title>
+    
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.7.1/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.7.1/dist/leaflet.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-app.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/8.10.0/firebase-database.js"></script>
+
+    <style>
+        #map { height: 100vh; width: 100%; background: #e9ecef; position: absolute; top: 0; left: 0; z-index: 1; }
+        body { margin: 0; padding: 0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; overflow: hidden; }
+        
+        .ui-panel { 
+            position: absolute; top: 15px; right: 15px; z-index: 1000; 
+            background: rgba(255, 255, 255, 0.98); padding: 20px; border-radius: 15px; 
+            box-shadow: 0 10px 30px rgba(0,0,0,0.2); width: 280px;
+        }
+        .status-badge {
+            padding: 5px 10px; border-radius: 20px; font-size: 0.85em; font-weight: bold;
+            display: inline-block; margin-bottom: 10px;
+        }
+        .status-online { background: #e6fffa; color: #0694a2; }
+        .status-alarm { background: #fff5f5; color: #e53e3e; animation: blink 1s infinite; }
+        
+        @keyframes blink { 50% { opacity: 0.5; } }
+
+        .config-box { background: #f8fafc; padding: 15px; border-radius: 10px; margin-top: 15px; border: 1px solid #e2e8f0; }
+        button { width: 100%; padding: 12px; margin-top: 10px; cursor: pointer; border: none; border-radius: 8px; font-weight: 600; transition: all 0.2s; }
+        input { width: 90%; padding: 8px; margin-top: 8px; border: 1px solid #cbd5e1; border-radius: 6px; }
+        
+        .btn-primary { background: #3182ce; color: white; }
+        .btn-save { background: #38a169; color: white; }
+        .btn-ghost { background: #edf2f7; color: #4a5568; }
+        .btn-danger { background: #feb2b2; color: #9b2c2c; }
+    </style>
+</head>
+<body>
+    <div id="map"></div>
+
+    <div class="ui-panel">
+        <div id="statusBadge" class="status-badge status-online">กำลังโหลดข้อมูล...</div>
+        <div style="font-size: 0.9em; color: #64748b;" id="lastSeen">ไม่พบการเชื่อมต่อ</div>
+        
+        <div class="config-box">
+            <strong style="font-size: 0.9em;">📍 ตั้งค่าขอบเขต (Geofence)</strong>
+            <input type="number" id="radiusInput" placeholder="รัศมี (เมตร)" value="500">
+            <button class="btn-ghost" id="modeToggle">🔓 ปักหมุดรั้วบนแผนที่</button>
+            <button class="btn-save" id="saveFence">💾 บันทึกรั้วลง Firebase</button>
+        </div>
+
+        <button class="btn-primary" id="viewHistory">🚩 ดูเส้นทางย้อนหลัง</button>
+        <button class="btn-danger" id="clearData" style="font-size: 0.8em;">🗑️ ล้างประวัติ</button>
+    </div>
+
+    <script>
+        // 1. Initialize Map
+        const map = L.map('map').setView([13.7563, 100.5018], 15);
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+        
+        const marker = L.marker([0, 0]).addTo(map);
+        const polyline = L.polyline([], {color: '#3182ce', weight: 3}).addTo(map);
+        const fenceArea = L.circle([0, 0], {radius: 0, color: '#3182ce', fillOpacity: 0.1}).addTo(map);
+
+        // 2. Firebase Configuration
+        const firebaseConfig = {
+            apiKey: "AIzaSyA5PIqr8Ss64jcwjWEDSAl0l7huc3yjYtM",
+            databaseURL: "https://my-gps-tracker-2113a-default-rtdb.asia-southeast1.firebasedatabase.app",
+        };
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        let fenceConfig = { lat: 0, lng: 0, radius: 0 };
+        let editMode = false;
+        let lastUpdate = 0;
+
+        // ดึงค่า Geofence
+        db.ref('Settings/Geofence').on('value', (snap) => {
+            const val = snap.val();
+            if(val) {
+                fenceConfig = val;
+                fenceArea.setLatLng([val.lat, val.lng]).setRadius(val.radius);
+                document.getElementById('radiusInput').value = val.radius;
+            }
+        });
+
+        // โหมดปักหมุดรั้ว
+        document.getElementById('modeToggle').onclick = function() {
+            editMode = !editMode;
+            this.innerText = editMode ? "🔒 ล็อกพิกัดรั้ว" : "🔓 ปักหมุดรั้วบนแผนที่";
+            this.className = editMode ? "btn-primary" : "btn-ghost";
+        };
+
+        map.on('click', (e) => {
+            if(editMode) {
+                fenceConfig.lat = e.latlng.lat;
+                fenceConfig.lng = e.latlng.lng;
+                fenceArea.setLatLng(e.latlng);
+            }
+        });
+
+        document.getElementById('saveFence').onclick = () => {
+            fenceConfig.radius = parseInt(document.getElementById('radiusInput').value);
+            db.ref('Settings/Geofence').set(fenceConfig).then(() => {
+                alert("อัปเดตขอบเขตสำเร็จ!");
+                editMode = false;
+                document.getElementById('modeToggle').innerText = "🔓 ปักหมุดรั้วบนแผนที่";
+            });
+        };
+
+        // ติดตามตำแหน่ง Real-time
+        db.ref('GPS').on('value', (snap) => {
+            const data = snap.val();
+            if(data && data.lat) {
+                const pos = [data.lat, data.lng];
+                marker.setLatLng(pos);
+                if(!editMode) map.panTo(pos);
+
+                // ตรวจสอบระยะทาง (แจ้งเตือนบนหน้าจอ)
+                const distance = L.latLng(pos).distanceTo(L.latLng([fenceConfig.lat, fenceConfig.lng]));
+                const statusEl = document.getElementById('statusBadge');
+                
+                if(distance > fenceConfig.radius && fenceConfig.radius > 0) {
+                    statusEl.innerText = "🚨 นอกเขต: " + Math.round(distance) + "ม.";
+                    statusEl.className = "status-badge status-alarm";
+                } else {
+                    statusEl.innerText = "✅ อยู่ในเขตปกติ";
+                    statusEl.className = "status-badge status-online";
+                }
+                lastUpdate = Date.now();
+                document.getElementById('lastSeen').innerText = "อัปเดตเมื่อ: " + new Date().toLocaleTimeString();
+            }
+        });
+
+        // ดูประวัติ
+        document.getElementById('viewHistory').onclick = () => {
+            db.ref('History').limitToLast(100).once('value', (s) => {
+                let path = [];
+                s.forEach(child => { if(child.val().lat) path.push([child.val().lat, child.val().lng]); });
+                polyline.setLatLngs(path);
+                if(path.length > 0) map.fitBounds(polyline.getBounds());
+            });
+        };
+
+        // เคลียร์ประวัติ
+        document.getElementById('clearData').onclick = () => {
+            if(confirm("ลบประวัติการเดินทางทั้งหมด?")) {
+                db.ref('History').remove();
+                polyline.setLatLngs([]);
+            }
+        };
+
+        // เช็คสถานะ Offline
+        setInterval(() => {
+            if(lastUpdate > 0 && (Date.now() - lastUpdate > 30000)) {
+                document.getElementById('statusBadge').innerText = "❌ ขาดการติดต่อ";
+                document.getElementById('statusBadge').className = "status-badge btn-ghost";
+            }
+        }, 10000);
+    </script>
+</body>
+</html>
